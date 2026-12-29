@@ -1,0 +1,168 @@
+name: Compilar y publicar
+
+# El código está en el repositorio privado Mixpaksystem. Aquí se compila y se
+# publica: el APK y el instalador, en Releases; la actualización automática, en
+# la rama "actualizacion". Se pone en marcha al cambiar fuente.txt o a mano.
+on:
+  push:
+    branches: [main]
+    paths: [fuente.txt]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compilar
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.compilar.outputs.version }}
+    steps:
+      - name: Leer el código
+        uses: actions/checkout@v4
+        with:
+          repository: berguemzina-eng/Mixpaksystem
+          token: ${{ secrets.MIXPAK_CODIGO }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Probar y compilar
+        id: compilar
+        run: |
+          npm install
+          npm test
+          npm run build
+          cp -r dist desktop/web
+          echo "version=$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: escritorio
+          path: desktop
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: actualizacion
+          path: actualizacion
+          retention-days: 1
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Leer el código
+        uses: actions/checkout@v4
+        with:
+          repository: berguemzina-eng/Mixpaksystem
+          token: ${{ secrets.MIXPAK_CODIGO }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Compilar la app web
+        run: |
+          npm install
+          npm run build
+
+      - name: Configurar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Añadir proyecto Android (Capacitor)
+        run: |
+          npx cap add android
+          npx cap sync android
+
+      - name: Preparar versión, firma y escáner QR
+        run: |
+          # Parte de 1000 para quedar por encima de las compilaciones del
+          # repositorio anterior: Android no deja instalar un número menor
+          CODE=$((1000 + GITHUB_RUN_NUMBER))
+          NAME=$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')")
+          # Versión creciente, para saber qué APK lleva cada teléfono
+          sed -i -E "s/versionCode [0-9]+/versionCode ${CODE}/; s/versionName \"[^\"]*\"/versionName \"${NAME}.${GITHUB_RUN_NUMBER}\"/" android/app/build.gradle
+          # Siempre la misma firma: sin esto, GitHub crea una distinta en cada
+          # compilación y Android obliga a desinstalar antes de actualizar
+          KEYS="${ANDROID_USER_HOME:-$HOME/.android}"
+          mkdir -p "$KEYS"
+          cp android-keys/debug.keystore "$KEYS/debug.keystore"
+          # Pide a Google Play que descargue el escáner al instalar la app
+          grep -q barcode_ui android/app/src/main/AndroidManifest.xml || \
+            sed -i 's#</application>#    <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="barcode_ui" />\n    </application>#' android/app/src/main/AndroidManifest.xml
+
+      - name: Generar icono e imagen de carga (Mixpak System)
+        run: npx @capacitor/assets generate --android
+
+      - name: Dar permisos a gradlew
+        run: chmod +x android/gradlew
+
+      - name: Compilar APK
+        run: cd android && ./gradlew assembleDebug && cp app/build/outputs/apk/debug/app-debug.apk ../Mixpak-System.apk
+
+      - name: Subir APK como resultado descargable
+        uses: actions/upload-artifact@v4
+        with:
+          name: mixpak-apk
+          path: Mixpak-System.apk
+          retention-days: 1
+
+  windows:
+    needs: web
+    runs-on: windows-latest
+    steps:
+      - name: Recibir los archivos
+        uses: actions/download-artifact@v4
+        with:
+          name: escritorio-temporal
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Crear el instalador
+        shell: bash
+        run: |
+          V=$(node -p "require('./package.json').version.split('.').slice(0, 2).join('.')")
+          npm version "$V.$((1000 + GITHUB_RUN_NUMBER))" --no-git-tag-version --allow-same-version
+          npm install
+          npm run dist
+
+      - name: Subir el instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: mixpak-windows
+          path: salida/Mixpak-System-Instalador.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  publicar:
+    needs: [web, android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.web.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+
+      - name: Publicar el APK y el instalador
+        run: |
+          gh release create "v${VERSION}.${GITHUB_RUN_NUMBER}" mixpak-apk/Mixpak-System.apk mixpak-windows/Mixpak-System-Instalador.exe \
+            --repo "$GITHUB_REPOSITORY" --latest --title "Mixpak System ${VERSION}" \
+            --notes "Teléfono Android: Mixpak-System.apk. Ordenador Windows: Mixpak-System-Instalador.exe. Hace falta una cuenta aprobada por el administrador."
+
+      - name: Enviar la actualización a los aparatos
+        run: |
+          cd actualizacion
+          git init -q -b actualizacion
+          git add .
+          git -c user.name="Mixpak System" -c user.email="actualizaciones@users.noreply.github.com" commit -q -m "Versión ${VERSION}"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" actualizacion
