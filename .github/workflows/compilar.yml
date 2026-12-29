@@ -121,7 +121,7 @@ jobs:
       - name: Recibir los archivos
         uses: actions/download-artifact@v4
         with:
-          name: escritorio-temporal
+          name: escritorio
       - uses: actions/setup-node@v4
         with:
           node-version: 22
