@@ -1,0 +1,11 @@
+{
+ "build": 1798887081,
+ "version": "4.3",
+ "notes": "Importar desde Excel, cuándo se acaba cada material, soluciones anteriores y beneficio por pedido.",
+ "native": {
+  "android": 1,
+  "windows": 1
+ },
+ "file": "bundle-1798887081.json",
+ "sha256": "ac66a2ca414f94717ac0165cfed9d1580db5da8fb41889014e84118d52ae9484"
+}
